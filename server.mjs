@@ -120,7 +120,9 @@ const PREVIEW_BYTES = 30 * 1024 * 1024;
  * cannot act as the office (no same-origin), so it cannot call /api or read /events. HTML may run its
  * scripts inside that sandbox; images, SVG included, run none.
  */
-const PREVIEW_CSP = { html: 'sandbox allow-scripts', image: 'sandbox', pdf: 'sandbox' };
+const PREVIEW_CSP = { html: "sandbox allow-scripts; frame-ancestors 'self'", image: "sandbox; frame-ancestors 'self'", pdf: "sandbox; frame-ancestors 'self'" };
+/** The office may not be shown inside another site's page, where a hidden copy could be lined up under a click. */
+const NO_FRAME = { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'" };
 /** The first bytes of a file, without reading the rest. */
 function headBytes(path, size) {
   const fd = openSync(path, 'r');
@@ -172,15 +174,16 @@ let assignSeq = Math.floor(Date.now() / 1000) % 100000;
 const MEMO_LIMIT = 20000;
 const MEMO_PROMPT_LIMIT = 4000;
 const TEAM_COLORS = ['#3fbfbf', '#e86a92', '#f2b134', '#58b368', '#b07cd8', '#4f9dde'];
-const READ_ONLY_TOOLS = 'Read,Grep,Glob,WebSearch,WebFetch';
 /**
  * Office permission level → Claude Code flags. Every level forwards anything that needs approval to the
- * office screen. Read-only pre-approves only reading and colleague tools, so everything else asks first.
+ * office screen. Read-only pre-approves only the colleague tools: Claude Code itself reads inside the work
+ * folder without asking, and asks before reading outside it or going to the web. Pre-approving Read or
+ * WebFetch here would lift that limit (a document that fools the employee could then send any file out).
  */
 const MODES = {
   auto: { flag: 'auto', allow: OFFICE_TOOLS },
   acceptEdits: { flag: 'acceptEdits', allow: OFFICE_TOOLS },
-  readonly: { flag: 'manual', allow: `${READ_ONLY_TOOLS},${OFFICE_TOOLS}` },
+  readonly: { flag: 'manual', allow: OFFICE_TOOLS },
 };
 /** Aliases follow the newest version; full names pin one. Each was tried with this Claude Code before being listed. */
 const MODELS = new Set(['', 'fable', 'opus', 'sonnet', 'haiku', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-mythos-5-2', 'claude-mythos-5-1', 'claude-fable-5-1', 'claude-fable-5', 'claude-opus-5', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-4-5']);
@@ -195,7 +198,26 @@ const IS_WIN = process.platform === 'win32';
 const CHILD = IS_WIN ? { windowsHide: true } : { detached: true };
 
 const nativeExe = join(homedir(), '.local', 'bin', IS_WIN ? 'claude.exe' : 'claude');
-const CLAUDE = process.env.CLAUDE_EXE || (existsSync(nativeExe) ? nativeExe : 'claude');
+/**
+ * A program's full path, found on PATH. Programs that run inside an employee's work folder are always started
+ * by full path: on Windows a bare name is looked up in that folder first, so a folder someone else prepared
+ * could hold its own `git.exe` or `claude.exe`. Entries of PATH that are not absolute are skipped for the same reason.
+ */
+function findOnPath(name) {
+  for (const dir of String(process.env.PATH ?? '').split(IS_WIN ? ';' : ':')) {
+    if (!dir || !isAbsolute(dir)) continue;
+    const full = join(dir, name);
+    try { if (statSync(full).isFile()) return full; } catch { /* not here */ }
+  }
+  return '';
+}
+/** When nothing is found the path points at nothing, so starting it fails cleanly instead of falling back to a bare name. */
+const MISSING = join(ROOT, 'data', 'not-installed');
+const CLAUDE = process.env.CLAUDE_EXE || (existsSync(nativeExe) ? nativeExe : findOnPath(IS_WIN ? 'claude.exe' : 'claude') || MISSING);
+const GIT = IS_WIN
+  ? findOnPath('git.exe') || [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs')]
+    .filter(Boolean).map((base) => join(base, 'Git', 'cmd', 'git.exe')).find((full) => existsSync(full)) || MISSING
+  : '/usr/bin/git';
 
 mkdirSync(DATA, { recursive: true });
 
@@ -1074,7 +1096,28 @@ const run = (cmd, args, cwd) => new Promise((resolve) => {
  * Looking must never get in an employee's way: without optional locks a status check cannot hold index.lock
  * while the employee runs git add or commit. File names are taken literally, so `*` or `[` in one matches only itself.
  */
-const git = (cwd, ...args) => run(IS_WIN ? 'git' : '/usr/bin/git', ['--no-optional-locks', '--literal-pathspecs', ...args], cwd);
+/**
+ * A work folder may come from someone else, and git settings inside a folder can name programs for git to run.
+ * These switch off the ones a setting on the command line can switch off; `safeForGit` covers the rest.
+ * A folder that is itself shaped like a bare repository is not treated as one.
+ */
+const GIT_GUARD = ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${MISSING}`, '-c', 'core.pager=cat', '-c', 'diff.external=',
+  '-c', 'log.showSignature=false', '-c', 'safe.bareRepository=explicit'];
+/** Settings git offers no switch for: a content filter runs its program whenever git compares a file. */
+const GIT_RUNS_PROGRAM = /^(filter\..*\.(clean|smudge|process)|diff\..*\.(command|textconv)|core\.gitproxy|core\.sshcommand)$/i;
+/** False when the folder's own git settings (not the user's) name such a program; the office then leaves git alone there. Reading settings runs nothing. */
+async function safeForGit(cwd) {
+  const listed = await run(GIT, [...GIT_GUARD, 'config', '--list', '--show-scope', '--name-only', '-z'], cwd);
+  if (!listed.ok) return true; // not a git folder, or no git: the command itself will say so
+  const parts = listed.out.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if ((parts[i] === 'local' || parts[i] === 'worktree') && GIT_RUNS_PROGRAM.test(parts[i + 1])) return false;
+  }
+  return true;
+}
+const git = async (cwd, ...args) => (await safeForGit(cwd))
+  ? run(GIT, [...GIT_GUARD, '--no-optional-locks', '--literal-pathspecs', ...args], cwd)
+  : { ok: false, out: '', unsafe: true };
 const realPath = (path) => { try { return realpathSync(path); } catch { return path; } };
 const changedAt = (path) => { try { return statSync(path).mtimeMs; } catch { return 0; } };
 
@@ -1150,7 +1193,7 @@ function addCard(e, job, work, { text, isError, stopped, startedAt }) {
       for (const [path, code] of after.status) if (before.status.get(path) !== code || changedAt(path) >= startedAt) add(path);
       for (const path of before.status.keys()) if (!after.status.has(path)) add(path);
       if (before.head && after.head && before.head !== after.head) {
-        const names = await git(after.root, 'diff', '--name-only', '-z', before.head, after.head);
+        const names = await git(after.root, 'diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', before.head, after.head);
         for (const name of names.out.split('\0').filter(Boolean)) add(join(after.root, name));
       }
     }
@@ -1842,7 +1885,7 @@ const runLong = (cmd, args, cwd, timeout = 120000) => new Promise((resolve) => {
   execFile(cmd, args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024 },
     (err, out, errOut) => resolve({ ok: !err, out: `${String(out ?? '')}${String(errOut ?? '')}`.trim() }));
 });
-const gitLong = (cwd, ...args) => runLong(IS_WIN ? 'git' : '/usr/bin/git', args, cwd);
+const gitLong = (cwd, ...args) => runLong(GIT, [...GIT_GUARD, ...args], cwd);
 /** The development server this office started, and the last lines it printed. */
 let devProc = null;
 let devOut = [];
@@ -2243,16 +2286,17 @@ const api = {
     const dir = dirname(entry.abs);
     if (!existsSync(dir)) return none('파일이 있던 폴더가 지금은 없습니다.');
     const top = await git(dir, 'rev-parse', '--show-toplevel');
+    if (top.unsafe) return none('이 폴더의 git 설정이 다른 프로그램을 실행하게 되어 있어, 안전을 위해 git을 쓰지 않았습니다.');
     if (!top.ok) return none('git으로 관리하지 않는 폴더라서 바뀐 내용을 비교할 수 없습니다.');
     const name = basename(entry.abs);
     const sinceStart = Boolean(found.base) && found.root === top.out.trim();
-    let out = await git(dir, 'diff', '--no-color', sinceStart ? found.base : 'HEAD', '--', name);
-    if (!out.ok) out = await git(dir, 'diff', '--no-color', '--', name); // a folder with no commit yet
+    let out = await git(dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', sinceStart ? found.base : 'HEAD', '--', name);
+    if (!out.ok) out = await git(dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--', name); // a folder with no commit yet
     let text = out.out;
     let tooBig = out.tooBig;
     if (!tooBig && !text.trim() && existsSync(entry.abs) && !(await git(dir, 'ls-files', '--error-unmatch', '--', name)).ok) {
       // A new file git does not track yet: show it whole. This form of diff exits with 1 when there is a difference.
-      const whole = await git(dir, 'diff', '--no-color', '--no-index', '--', '/dev/null', name);
+      const whole = await git(dir, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-index', '--', '/dev/null', name);
       text = whole.out;
       tooBig = whole.tooBig;
     }
@@ -2787,12 +2831,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname.startsWith('/uploads/')) {
       const name = url.pathname.slice(9);
       if (!UPLOAD_NAME.test(name) || !existsSync(join(UPLOADS, name))) { res.writeHead(404).end(); return; }
-      res.writeHead(200, { 'Content-Type': UPLOAD_KINDS[name.split('.').pop()][0], 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' }).end(readFileSync(join(UPLOADS, name)));
+      res.writeHead(200, { 'Content-Type': UPLOAD_KINDS[name.split('.').pop()][0], 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', ...NO_FRAME }).end(readFileSync(join(UPLOADS, name)));
       return;
     }
     const file = req.method === 'GET' && STATIC[url.pathname];
     if (!file) { res.writeHead(404).end(); return; }
-    res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': 'no-store' }).end(readFileSync(join(PUBLIC, file[0])));
+    res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': 'no-store', ...NO_FRAME }).end(readFileSync(join(PUBLIC, file[0])));
   } catch (err) {
     console.error(err);
     if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });

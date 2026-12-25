@@ -133,7 +133,7 @@ Claude Code 세션을 아이소메트릭 사무실의 직원으로 보여주고,
 |---|---|
 | 자동 | Claude Code의 auto 모드. 위험한 작업은 스스로 차단합니다. |
 | 파일 수정만 허용 | 작업 폴더 안의 파일 수정만 자동 승인합니다. |
-| 읽기 전용 | 읽기·검색·웹 조회·동료 요청·팀 메모 기록은 바로 합니다. 파일 수정이나 무언가를 바꾸는 명령은 매번 허락을 구합니다. `ls`, `pwd`처럼 읽기만 하는 명령은 Claude Code가 묻지 않고 실행할 수 있습니다. |
+| 읽기 전용 | 작업 폴더 안의 파일 읽기·검색, 동료 요청, 팀 메모 기록은 바로 합니다. 작업 폴더 밖의 파일 읽기, 웹 조회, 파일 수정이나 무언가를 바꾸는 명령은 매번 허락을 구합니다. `ls`, `pwd`처럼 읽기만 하는 명령은 Claude Code가 묻지 않고 실행할 수 있습니다. |
 
 같은 팀에서 여러 명이 같은 파일을 동시에 고치면 서로 덮어쓸 수 있습니다. 수정 담당은 한 명으로 하고 QA나 리뷰 담당은 읽기 전용으로 두기를 권합니다.
 
@@ -148,7 +148,8 @@ Claude Code 세션을 아이소메트릭 사무실의 직원으로 보여주고,
 ## 보안과 네트워크
 
 - 서버는 `127.0.0.1`에만 열립니다. 다른 PC에서는 접속할 수 없습니다. 접속 암호가 따로 없으므로 터널이나 포트 열기로 밖에 연결하면 안 됩니다.
-- 다른 웹사이트가 브라우저를 통해 보내는 요청은 출처 검사로 거부합니다.
+- 다른 웹사이트가 브라우저를 통해 보내는 요청은 출처 검사로 거부합니다. 사무실 화면을 다른 사이트 안에 끼워 넣어 보여 주는 것도 막혀 있습니다.
+- **믿을 수 없는 폴더를 작업 폴더로 쓰지 마세요.** 남에게 받은 폴더(압축 파일, 내려받은 저장소)에는 직원이 읽고 따를 수 있는 지시문이나 실행 파일이 들어 있을 수 있습니다. 사무실이 직접 실행하는 git은 폴더 안의 설정으로 다른 프로그램을 띄우지 못하게 해 두었지만, 직원(Claude Code)이 그 폴더에서 하는 일까지 사무실이 막아 주지는 못합니다. 내용을 확인한 폴더만 쓰고, 처음 보는 폴더는 "읽기 전용" 직원에게 먼저 맡기세요.
 - 도메인, 호스팅, 데이터베이스가 없습니다. 직원, 팀, 팀 메모, 대화 기록은 `data/` 폴더의 JSON 파일에 저장됩니다.
 - 직원(Claude)이 일하려면 Anthropic 서버와 통신해야 하므로 인터넷 연결은 필요합니다.
 
@@ -251,7 +252,7 @@ macOS와 Windows에서 같은 코드가 돌아갑니다. 운영체제마다 다�
 
 ```
 claude -p --verbose --output-format stream-json --input-format stream-json --include-partial-messages
-  --permission-mode <auto|acceptEdits|manual>                  (읽기 전용은 manual + 읽기 도구만 미리 허용)
+  --permission-mode <auto|acceptEdits|manual>                  (읽기 전용은 manual: 폴더 밖 읽기·웹 조회는 허락을 구함)
   --permission-prompts host --permission-prompt-tool stdio
   --mcp-config data/mcp-<id>.json --allowedTools <허용 목록>
   --append-system-prompt <직원 소개와 사무실 규칙> --name <이름>
@@ -427,6 +428,10 @@ claude -p --verbose --output-format stream-json --input-format stream-json --inc
 - `Host` 헤더가 `127.0.0.1:<포트>` 또는 `localhost:<포트>`가 아니면 403. (DNS 리바인딩 방지)
 - `/api`는 `Origin`이 같은 출처일 때만, `/mcp`는 `Origin`이 없을 때만(브라우저가 아닐 때만) 받습니다.
 - `/mcp` 주소에는 직원별 무작위 토큰이 들어갑니다.
+- **사무실 화면은 다른 사이트의 iframe에 들어가지 않습니다.** 정적 파일 응답에 `X-Frame-Options: DENY`와 `Content-Security-Policy: frame-ancestors 'none'`을 답니다(`NO_FRAME`). 미리보기 응답은 `frame-ancestors 'self'`라 사무실 화면 안에서만 뜹니다.
+- **작업 폴더에서 실행하는 프로그램은 전체 경로로만 부릅니다.** Windows는 이름만 주면 작업 폴더에서 먼저 찾기 때문에, 폴더에 든 `git.exe`나 `claude.exe`가 대신 실행될 수 있습니다. 시작할 때 `PATH`의 절대 경로 항목에서 한 번 찾아 둡니다(`findOnPath`, `GIT`, `CLAUDE`). 찾지 못하면 git 기능(바뀐 파일, diff)만 빠집니다.
+- **폴더의 git 설정이 프로그램을 띄우지 못하게 합니다.** git을 부를 때마다 `core.fsmonitor`, 훅, 외부 diff, 서명 확인을 끄고(`GIT_GUARD`, `--no-ext-diff --no-textconv`), 폴더 자체가 bare 저장소 모양이어도 저장소로 보지 않습니다(`safe.bareRepository=explicit`). 명령줄로 끌 수 없는 설정(`filter.*.clean` 등 내용 필터)이 폴더 쪽 설정에 있으면 그 폴더에서는 git을 아예 실행하지 않습니다(`safeForGit`). 이때 결과 카드의 바뀐 파일은 도구 호출로만 세고 diff는 나오지 않습니다. git-lfs를 `--local`로 설치한 폴더가 여기에 해당합니다.
+- **읽기 전용 직원에게 읽기 도구를 미리 허용하지 않습니다.** `--allowedTools`에 `Read`나 `WebFetch`를 넣으면 작업 폴더 밖 파일과 웹 조회까지 묻지 않고 통과합니다. 넣지 않으면 Claude Code가 작업 폴더 안만 바로 읽고 나머지는 승인 요청으로 보냅니다.
 - **미리보기는 사무실처럼 행동할 수 없습니다.** 직원이 만든 HTML이 사무실 출처로 실행되면 `/api/fire` 등을 부를 수 있기 때문입니다. `/preview` 응답은 모두 `Content-Security-Policy: sandbox`(HTML은 `sandbox allow-scripts`), `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`를 달고, 화면의 iframe은 `sandbox="allow-scripts"`만 줍니다(`allow-same-origin` 없음). 그래서 문서의 출처가 `null`이 되어 `fetch('/api/…')`, `new EventSource('/events')`, 다른 카드의 `/preview` 읽기가 모두 `Origin: null`로 거부(403, CORS 차단)되고, 주소를 탭에서 직접 열어도 같습니다. 주소에는 경로가 없고 카드에 기록된 파일만, 확장자 목록에 있는 것만 내보냅니다.
 - **PDF만 예외가 하나 있습니다.** 브라우저 PDF 뷰어는 `sandbox` 속성이 붙은 iframe 안에서는 막히므로 PDF iframe에는 속성을 주지 않습니다. 응답의 `Content-Security-Policy: sandbox`는 그대로라 문서 출처는 여전히 `null`이고, PDF 안의 스크립트는 사무실 페이지가 아니라 브라우저 PDF 뷰어 안에서만 돕니다.
 
