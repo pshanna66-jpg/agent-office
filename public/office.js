@@ -447,7 +447,7 @@ $('#zoomOut').addEventListener('click', () => zoomBy(0.8));
 $('#zoomReset').addEventListener('click', () => { Object.assign(cam, { zoom: 1, x: 0, y: 0 }); camChanged(); });
 camChanged();
 
-const ASIDE_DEFAULT = 400;
+const ASIDE_DEFAULT = 440;
 const ASIDE_MIN = 320;
 /** The conversation panel may take most of the window, but the office keeps a usable strip. */
 // In a window too narrow for both, the panel gives way down to half the window so the office is not squeezed out.
