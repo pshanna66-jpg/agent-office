@@ -55,7 +55,7 @@ Claude Code 세션을 아이소메트릭 사무실의 직원으로 보여주고,
 
 그 다음 이 저장소를 받아서(`git clone` 또는 ZIP 내려받기):
 
-- **macOS:** `start.command`를 더블클릭합니다. 처음에 macOS가 막으면 우클릭 → 열기로 실행합니다.
+- **macOS:** 터미널에서 이 폴더로 이동한 뒤 `./start.sh`를 실행합니다.
 - **Windows:** `start.bat`을 더블클릭합니다.
 
 브라우저에서 `http://127.0.0.1:4317`이 열립니다. Node.js나 Claude Code를 찾지 못하면 시작 창이 무엇을 설치해야 하는지 알려 줍니다.

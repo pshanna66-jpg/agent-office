@@ -1877,7 +1877,7 @@ const DEV_DIR = (() => {
   return dir !== ROOT && existsSync(join(dir, '.git')) && existsSync(join(dir, 'server.mjs')) ? dir : '';
 })();
 const DEV_PORT = PORT + 1;
-/** Started by start.command / start.bat, which run the office again when it ends with this code. */
+/** Started by start.sh / start.bat, which run the office again when it ends with this code. */
 const SUPERVISED = process.env.OFFICE_SUPERVISED === '1';
 const RESTART_CODE = 75;
 /** Like `run`, for steps that may take longer than a status check (checks, pull). */
@@ -1960,7 +1960,7 @@ function backupData() {
 function restartSoon() {
   setTimeout(() => shutdown(RESTART_CODE), 500);
 }
-const notRestartable = () => (!SUPERVISED ? 'start.command(윈도우는 start.bat)으로 띄운 사무실만 다시 시작할 수 있습니다. 지금은 node server.mjs로 직접 띄워져 있습니다.' : '');
+const notRestartable = () => (!SUPERVISED ? 'start.sh(윈도우는 start.bat)으로 띄운 사무실만 다시 시작할 수 있습니다. 지금은 node server.mjs로 직접 띄워져 있습니다.' : '');
 
 const api = {
   /** Everything the admin panel shows. */
@@ -2849,7 +2849,7 @@ server.headersTimeout = 0;
 setInterval(() => { for (const res of clients) res.write(': beat\n\n'); }, 20000).unref();
 
 /** Writes what the delayed log save still holds, then stops. Work in progress stays in pending.json for the restart notice. */
-/** Ends the office. `code` RESTART_CODE asks start.command to start it again. */
+/** Ends the office. `code` RESTART_CODE asks start.sh to start it again. */
 function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
